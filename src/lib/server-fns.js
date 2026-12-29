@@ -538,24 +538,85 @@ export const createBooking = createServerFn({ method: "POST" })
         appointment.id,
       )}`;
       const subject = `Confirm booking: ${bookingName} — ${formattedDate} at ${formattedTime}`;
+
+      const escapeHtml = (value) =>
+        String(value || "")
+          .replace(/&/g, "&amp;")
+          .replace(/</g, "&lt;")
+          .replace(/>/g, "&gt;")
+          .replace(/"/g, "&quot;");
+
+      const rawProof = String(data.payment_proof_uri || "").trim();
+      const isHttpProof = /^https?:\/\//i.test(rawProof);
+      const isSmallDataImage =
+        /^data:image\/(png|jpe?g|webp|gif);base64,/i.test(rawProof) && rawProof.length <= 150_000;
+      const proofImgSrc = isHttpProof || isSmallDataImage ? escapeHtml(rawProof) : "";
+
+      const safeStudioName = escapeHtml(studio.name);
+      const safeClientName = escapeHtml(bookingName);
+      const safeBookingId = escapeHtml(appointment.id);
+      const safeDate = escapeHtml(formattedDate);
+      const safeTime = escapeHtml(formattedTime);
+      const safeService = escapeHtml(serviceName);
+      const safeClientEmail = data.email ? escapeHtml(data.email) : "";
+      const safeClientPhone = data.phone ? escapeHtml(data.phone) : "";
+      const safeConfirmUrl = escapeHtml(confirmUrl);
+
       const bodyText = [
         `${bookingName} submitted a booking request for ${studio.name}.`,
+        `Booking ID: ${appointment.id}`,
         `Date: ${formattedDate}`,
         `Time: ${formattedTime}`,
         `Service: ${serviceName}`,
         data.email ? `Client email: ${data.email}` : null,
         data.phone ? `Client phone: ${data.phone}` : null,
+        isHttpProof ? `Payment proof: ${rawProof}` : rawProof ? "Payment proof: uploaded (view in studio)" : null,
         `Confirm booking: ${confirmUrl}`,
       ]
         .filter(Boolean)
         .join("\n");
+
+      const paymentProofSection = proofImgSrc
+        ? `
+          <div style="margin: 16px 0;">
+            <p style="margin: 0 0 8px; font-size: 13px; color: #6e5d56; font-weight: 600;">Proof of payment</p>
+            <a href="${safeConfirmUrl}">
+              <img src="${proofImgSrc}" alt="Proof of payment" style="max-width: 100%; max-height: 320px; border-radius: 8px; border: 1px solid #eadfd9; display: block;" />
+            </a>
+          </div>
+        `
+        : rawProof
+          ? `
+            <p style="margin: 12px 0 16px; font-size: 13px; color: #6e5d56;">
+              Proof of payment was uploaded with this booking. Open <strong>Confirm booking</strong> to view it in your studio desk.
+            </p>
+          `
+          : "";
+
+      const bodyHtml = `
+        <div style="font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif; max-width: 520px; margin: 0 auto; padding: 24px; color: #1f1a18; background: #faf7f5; border: 1px solid #eadfd9; border-radius: 12px;">
+          <p style="margin: 0 0 6px; font-size: 12px; letter-spacing: 0.08em; text-transform: uppercase; color: #8c6d62;">Buffd Booking Request</p>
+          <h2 style="margin: 0 0 12px; font-size: 20px; line-height: 1.3;">${safeClientName} requested ${safeStudioName}</h2>
+          <table style="width: 100%; border-collapse: collapse; margin: 16px 0; background: #ffffff; border-radius: 8px; overflow: hidden;">
+            <tr><td style="padding: 10px 14px; color: #6e5d56; width: 128px;">Booking ID</td><td style="padding: 10px 14px; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 13px;">${safeBookingId}</td></tr>
+            <tr><td style="padding: 10px 14px; color: #6e5d56;">Date</td><td style="padding: 10px 14px; font-weight: 600;">${safeDate}</td></tr>
+            <tr><td style="padding: 10px 14px; color: #6e5d56;">Time</td><td style="padding: 10px 14px; font-weight: 600;">${safeTime}</td></tr>
+            <tr><td style="padding: 10px 14px; color: #6e5d56;">Service</td><td style="padding: 10px 14px; font-weight: 600;">${safeService}</td></tr>
+            ${safeClientEmail ? `<tr><td style="padding: 10px 14px; color: #6e5d56;">Client email</td><td style="padding: 10px 14px;">${safeClientEmail}</td></tr>` : ""}
+            ${safeClientPhone ? `<tr><td style="padding: 10px 14px; color: #6e5d56;">Client phone</td><td style="padding: 10px 14px;">${safeClientPhone}</td></tr>` : ""}
+          </table>
+          ${paymentProofSection}
+          <a href="${safeConfirmUrl}" style="display: inline-block; padding: 12px 20px; background: #c47c6e; color: #ffffff; text-decoration: none; border-radius: 8px; font-weight: 600;">Confirm booking</a>
+        </div>
+      `.trim();
 
       try {
         await base44.asServiceRole.integrations.Core.SendEmail({
           to: ownerEmail,
           subject,
           text: bodyText,
-          body: bodyText,
+          body: bodyHtml,
+          html: bodyHtml,
         });
       } catch (err) {
         console.error("Owner SendEmail inline failed, trying Resend:", err);
@@ -573,6 +634,7 @@ export const createBooking = createServerFn({ method: "POST" })
                 to: [ownerEmail],
                 subject,
                 text: bodyText,
+                html: bodyHtml,
               }),
             });
           } catch (resendErr) {
