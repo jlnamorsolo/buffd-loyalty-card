@@ -527,7 +527,7 @@ export const createBooking = createServerFn({ method: "POST" })
       }
     }
 
-    // Notify the studio owner so they can review and confirm the booking.
+    // Notify the studio owner without requiring a Base44 AI-generated email template.
     const ownerEmail = normalizeEmail(studio.owner_email);
     if (ownerEmail) {
       const studioKey = studio.slug || studio.id;
@@ -537,27 +537,48 @@ export const createBooking = createServerFn({ method: "POST" })
       const confirmUrl = `https://buffd-loyalty-lab.base44.app/studio/${studioKey}?booking=${encodeURIComponent(
         appointment.id,
       )}`;
+      const subject = `Confirm booking: ${bookingName} — ${formattedDate} at ${formattedTime}`;
+      const bodyText = [
+        `${bookingName} submitted a booking request for ${studio.name}.`,
+        `Date: ${formattedDate}`,
+        `Time: ${formattedTime}`,
+        `Service: ${serviceName}`,
+        data.email ? `Client email: ${data.email}` : null,
+        data.phone ? `Client phone: ${data.phone}` : null,
+        `Confirm booking: ${confirmUrl}`,
+      ]
+        .filter(Boolean)
+        .join("\n");
 
       try {
         await base44.asServiceRole.integrations.Core.SendEmail({
           to: ownerEmail,
-          template_name: "StudioBookingRequest",
-          category: "transactional",
-          variables: {
-            owner_email: ownerEmail,
-            studio_name: studio.name,
-            client_name: bookingName,
-            client_email: data.email || "",
-            client_phone: data.phone || "",
-            service: serviceName,
-            date: formattedDate,
-            time: formattedTime,
-            booking_id: appointment.id,
-            confirm_url: confirmUrl,
-          },
+          subject,
+          text: bodyText,
+          body: bodyText,
         });
       } catch (err) {
-        console.error("StudioBookingRequest SendEmail failed:", err);
+        console.error("Owner SendEmail inline failed, trying Resend:", err);
+        const resendKey = process.env.RESEND_API_KEY;
+        if (resendKey) {
+          try {
+            await fetch("https://api.resend.com/emails", {
+              method: "POST",
+              headers: {
+                Authorization: `Bearer ${resendKey}`,
+                "Content-Type": "application/json",
+              },
+              body: JSON.stringify({
+                from: process.env.BOOKING_FROM_EMAIL || "Buffd <notifications@buffdappt.com>",
+                to: [ownerEmail],
+                subject,
+                text: bodyText,
+              }),
+            });
+          } catch (resendErr) {
+            console.error("Resend owner notify failed:", resendErr);
+          }
+        }
       }
     }
 
